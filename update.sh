@@ -2,7 +2,6 @@
 # UPDATE SCRIPT - versi verbose: tiap langkah tampil + lama waktunya
 REPO="https://raw.githubusercontent.com/kizaruvpn/v5/main"
 V5_LOCAL_MENU="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/Cdy/menu.zip"
-V5_LOCAL_SLOWDNS="$(dirname -- "$V5_LOCAL_MENU")/../Cfg/slowdns.sh"
 PASS="HeyHeyMauDecryptYaAwokawok"
 WGET="wget --timeout=20 --tries=3 -q --show-progress"
 WORK="/tmp/upd"
@@ -65,17 +64,16 @@ pasang_menu() {
     echo "   terpasang di /usr/local/sbin"
 }
 
-cek_slowdns() (
-    if [[ -f "$V5_LOCAL_SLOWDNS" ]]; then
-        bash "$V5_LOCAL_SLOWDNS"
+cek_slowdns() {
+    if [ -f "/etc/slowdns/install.sh" ] && [ -f "/etc/slowdns/slowdns.env" ]; then
+        echo "   SlowDNS sudah terpasang, dilewati"
     else
-        tmp=$(mktemp -d) || return 1
-        trap 'rm -rf -- "$tmp"' EXIT
-        $WGET -O "$tmp/slowdns.sh" "$REPO/Cfg/slowdns.sh" || return 1
-        grep -Fq '# V5_SLOWDNS_HC_INTEGRATION_V1' "$tmp/slowdns.sh" || { echo 'Modul SlowDNS baru belum tersedia di repo.'; return 1; }
-        bash "$tmp/slowdns.sh"
+        echo "   SlowDNS belum terpasang, memasang (bagian ini bisa lama)..."
+        $WGET -O /tmp/nameserver "$REPO/Cfg/slowdns.sh" || return 1
+        chmod +x /tmp/nameserver
+        /tmp/nameserver
     fi
-)
+}
 
 update_limit() {
     $WGET -O /tmp/limit.sh "$REPO/Fls/limit.sh" || return 1

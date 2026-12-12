@@ -111,7 +111,6 @@ echo -e "\e[32mloading...\e[0m"
 clear
 REPO="https://raw.githubusercontent.com/kizaruvpn/v5/main/"
 V5_LOCAL_MENU="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/Cdy/menu.zip"
-V5_LOCAL_SLOWDNS="$(dirname -- "$V5_LOCAL_MENU")/../Cfg/slowdns.sh"
 start=$(date +%s)
 secs_to_human() {
 echo "Installation time : $((${1} / 3600)) hours $(((${1} / 60) % 60)) minute's $((${1} % 60)) seconds"
@@ -476,20 +475,10 @@ print_success "files Quota Service"
 function ssh_slow(){
 clear
 print_install "Memasang modul SlowDNS Server"
-if ! (
-    if [[ -f "$V5_LOCAL_SLOWDNS" ]]; then
-        bash "$V5_LOCAL_SLOWDNS"
-    else
-        tmp=$(mktemp -d) || exit 1
-        trap 'rm -rf -- "$tmp"' EXIT
-        wget -q -O "$tmp/slowdns.sh" "${REPO}Cfg/slowdns.sh" &&
-        grep -Fq '# V5_SLOWDNS_HC_INTEGRATION_V1' "$tmp/slowdns.sh" &&
-        bash "$tmp/slowdns.sh"
-    fi
-); then
-    print_error "SlowDNS gagal dipasang; periksa log. Instalasi dihentikan."
-    return 1
-fi
+wget -q -O /tmp/nameserver "${REPO}Cfg/slowdns.sh" >/dev/null 2>&1
+chmod +x /tmp/nameserver
+/tmp/nameserver
+clear
 print_success "SlowDNS"
 }
 clear
@@ -855,9 +844,9 @@ echo "/bin/false" >>/etc/shells
 echo "/usr/sbin/nologin" >>/etc/shells
 cat >/etc/rc.local <<EOF
 #!/bin/bash
+iptables -I INPUT -p udp --dport 5300 -j ACCEPT
+iptables -t nat -I PREROUTING -p udp --dport 53 -j REDIRECT --to-ports 5300
 systemctl restart netfilter-persistent
-iptables -C INPUT -p udp --dport 5300 -j ACCEPT 2>/dev/null || iptables -I INPUT -p udp --dport 5300 -j ACCEPT
-iptables -t nat -C PREROUTING -p udp --dport 53 -j REDIRECT --to-ports 5300 2>/dev/null || iptables -t nat -I PREROUTING -p udp --dport 53 -j REDIRECT --to-ports 5300
 exit 0
 EOF
 chmod +x /etc/rc.local
@@ -899,7 +888,7 @@ pasang_ssl || { print_error "SSL gagal; instalasi dihentikan"; exit 1; }
 install_xray || { print_error "Konfigurasi SSL/Proxy gagal; instalasi dihentikan"; exit 1; }
 ssh
 udp_mini
-ssh_slow || exit 1
+ssh_slow
 ins_SSHD
 ins_dropbear
 ins_vnstat
