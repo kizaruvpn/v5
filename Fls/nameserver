@@ -1,158 +1,166 @@
-#!/bin/bash
-# SlowDNS HC manual installer for v5 (Features -> Install SlowDns).
+#!/usr/bin/env bash
+# SlowDNS native package only. Manual entry point from FEATURES > 8.
 set -euo pipefail
-REPO='https://raw.githubusercontent.com/kizaruvpn/v5/main'
-SHA='a0799f9a3cfb9b5a7633af4d8c38dede50e89f0c33e2f5ad42b8c3ad1ae97895'
-WORK=/etc/slowdns
-UNIT=/etc/systemd/system/slowdns.service
-SELF=$(readlink -f -- "$0")
-TMP=''
-fail() { echo "SlowDNS: $*" >&2; exit 1; }
-finish() {
-    local rc=$?
-    trap - EXIT
-    [[ -z "$TMP" ]] || rm -rf -- "$TMP"
-    # The original menu downloads ./nameserver without -O. Avoid stale copies.
-    if [[ "$0" == ./nameserver && "$SELF" == /root/nameserver ]]; then
-        rm -f -- "$SELF"
-    fi
-    if (( rc != 0 )); then echo 'Pemasangan SlowDNS belum berhasil. File konfigurasi dan log tidak dihapus.' >&2; fi
-    if [[ -t 0 ]]; then read -r -p 'Tekan Enter untuk kembali...' _ || true; fi
-    exit "$rc"
-}
-trap finish EXIT
-[[ $(id -u) == 0 && $(uname -m) == x86_64 ]] || fail 'Gunakan root pada Linux AMD64.'
-for cmd in wget sha256sum tar ip ss systemctl iptables python3 iptables-restore flock; do
-    command -v "$cmd" >/dev/null || fail "Perintah tidak tersedia: $cmd"
-done
-exec 9>/run/lock/v5-slowdns-manual.lock
-flock -n 9 || fail 'Instalasi SlowDNS lain sedang berlangsung.'
-[[ -s /etc/xray/domain && -d /etc/xray ]] || fail 'Selesaikan instalasi v5 dahulu.'
-[[ -x /usr/local/sbin/menu ]] || fail 'Menu v5 belum terpasang. Selesaikan instalasi utama dahulu.'
-base=$(cat /etc/xray/domain)
-base=${base%.}
-domain="ns-$base"
-[[ "$domain" =~ ^[A-Za-z0-9.-]+$ ]] || fail 'Domain v5 tidak valid.'
-# Do not take over an existing legacy installation automatically.
-[[ ! -L "$WORK" && ! -L "$UNIT" && ! -L /etc/xray/dns ]] || fail 'Ada symlink pada lokasi SlowDNS; periksa secara manual.'
-fragment=$(systemctl show slowdns.service -p FragmentPath --value)
-if [[ -e "$WORK" || -n "$fragment" || -e "$UNIT" ]]; then
-    [[ -f "$WORK/.v5-hc-package" && $(cat "$WORK/.v5-hc-package") == "$SHA" ]] || fail 'SlowDNS lama terdeteksi. Backup/migrasi key lama diperlukan; tidak ada service yang dihentikan.'
+umask 077
+REPO=https://raw.githubusercontent.com/kizaruvpn/v5/main
+PKG_SHA=a0799f9a3cfb9b5a7633af4d8c38dede50e89f0c33e2f5ad42b8c3ad1ae97895
+DEST=/root/slowdns
+fail(){ printf 'SlowDNS: %s\n' "$*" >&2; exit 1; }
+[ "$(id -u)" = 0 ] || fail 'Jalankan sebagai root.'
+[ "$(uname -m)" = x86_64 ] || fail 'Paket ini khusus AMD64.'
+for c in wget sha256sum tar python3 systemctl iptables ss ip install; do command -v "$c" >/dev/null || fail "Perintah tidak tersedia: $c"; done
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+wget -O "$work/slowdns-linux-amd64.tar.gz" "$REPO/SlowDNS/slowdns-linux-amd64.tar.gz"
+printf '%s  %s\n' "$PKG_SHA" "$work/slowdns-linux-amd64.tar.gz" | sha256sum -c -
+tar -xzf "$work/slowdns-linux-amd64.tar.gz" -C "$work" -- slowdns install.sh README.md
+# Never reuse old v5 configuration/keys. Native reinstalls retain their own files.
+if [ -e "$DEST" ] || [ -L "$DEST" ]; then
+  [ ! -L "$DEST" ] && [ -d "$DEST" ] || fail 'Lokasi /root/slowdns bukan direktori biasa.'
+  for f in slowdns install.sh README.md; do
+    [ ! -L "$DEST/$f" ] && [ -f "$DEST/$f" ] && cmp -s "$DEST/$f" "$work/$f" || fail "Folder /root/slowdns sudah ada dengan file berbeda ($f); periksa manual, tidak ditimpa."
+  done
+  [ ! -L "$DEST/slowdns.env" ] || fail 'Konfigurasi adalah symlink; periksa manual.'
 fi
-printf 'Domain SlowDNS (sesuai menu SSH): %s\nPort publik: UDP 53; port internal: UDP 5300\n' "$domain"
-read -r -p 'Lanjutkan pemasangan SlowDNS? [y/N]: ' answer
-[[ "$answer" == y || "$answer" == Y ]] || exit 0
-TMP=$(mktemp -d)
-archive="$TMP/slowdns-linux-amd64.tar.gz"
-# Support a local checkout as well as the original GitHub menu.
-local_archive="$(dirname "$SELF")/../SlowDNS/slowdns-linux-amd64.tar.gz"
-if [[ -f "$local_archive" ]]; then cp -- "$local_archive" "$archive"; else
-    wget --timeout=30 --tries=3 -O "$archive" "$REPO/SlowDNS/slowdns-linux-amd64.tar.gz"
-fi
-printf '%s  %s\n' "$SHA" "$archive" | sha256sum -c -
-mkdir "$TMP/pkg"
-tar -xzf "$archive" -C "$TMP/pkg" -- slowdns install.sh README.md
-# Use one assigned IPv4 by default rather than auto dual-stack; v5 NAT is IPv4.
-mapfile -t ips < <(ip -o -4 addr show scope global | awk '{split($4,a,"/");print a[1]}' | sort -u)
-(( ${#ips[@]} > 0 )) || fail 'Tidak ditemukan alamat IPv4 global pada VPS.'
-if [[ -f "$WORK/slowdns.env" ]]; then
-    grep -Fxq "SLOWDNS_DOMAIN=\"$domain\"" "$WORK/slowdns.env" || fail 'Domain konfigurasi lama berbeda; tidak ditimpa.'
-    grep -Eq '^SLOWDNS_UDP_ADDR="[^:]*:5300"$' "$WORK/slowdns.env" || fail 'Port konfigurasi bukan 5300; tidak ditimpa.'
-else
-    printf 'IPv4 VPS: %s\n' "${ips[*]}"
-    read -r -p "Pilih IPv4 listener [${ips[0]}]: " addr
-    addr=${addr:-${ips[0]}}
-    printf '%s\n' "${ips[@]}" | grep -Fxq "$addr" || fail 'Alamat tersebut tidak terpasang pada VPS.'
-fi
-# Keep original v5 firewall design. Do not flush/reload/save unrelated rules.
-# Check competing redirects before touching the service or firewall.
-nat=$(iptables -w 5 -t nat -S PREROUTING)
-if ! iptables -w 5 -t nat -C PREROUTING -p udp --dport 53 -j REDIRECT --to-ports 5300 2>/dev/null; then
-    if grep -Eq -- '--dport 53([[:space:]]|$)' <<< "$nat"; then fail 'Ada aturan UDP/TCP 53 lain; periksa firewall tanpa menimpanya.'; fi
-    if [[ -n $(ss -H -lun 'sport = :53') ]]; then fail 'UDP 53 sedang dipakai; tidak mengubah firewall.'; fi
-fi
-# Only prepare the two exact existing v5 rules for persistence; no other rules changed.
-RULES=/etc/iptables/rules.v4
-persist_rules=false
-if [[ -L "$RULES" ]]; then
-    fail 'rules.v4 berupa symlink; firewall tidak diubah.'
-elif [[ -f "$RULES" ]]; then
-    persist_rules=true
-elif [[ ! -e "$RULES" && -f /etc/rc.local && -x /etc/rc.local ]] &&
-    grep -Fxq 'iptables -I INPUT -p udp --dport 5300 -j ACCEPT' /etc/rc.local &&
-    grep -Fxq 'iptables -t nat -I PREROUTING -p udp --dport 53 -j REDIRECT --to-ports 5300' /etc/rc.local &&
-    systemctl is-enabled --quiet rc-local.service; then
-    echo 'Aturan SlowDNS saat boot tersedia di rc.local bawaan v5; rules.v4 tidak diperlukan.'
-else
-    fail 'rules.v4 tidak tersedia dan aturan boot SlowDNS di rc.local belum terverifikasi; firewall tidak diubah.'
-fi
-if [[ "$persist_rules" == true ]]; then
-python3 - "$RULES" "$TMP/rules.v4" <<'PY'
-import sys
+printf '\nSlowDNS native, UDP 53 langsung. Tidak memakai konfigurasi atau key v5 lama.\n'
+printf 'Jika ada, service, file dan aturan redirect SlowDNS lama akan dinonaktifkan dan disalin ke arsip root-only.\n'
+printf 'Firewall layanan lain tidak di-reset. Key lama tidak digunakan. Profil lama mungkin perlu public key baru.\n'
+read -rp 'Lanjutkan pembersihan SlowDNS lama dan pemasangan manual? [y/N]: ' answer
+[[ "$answer" = y || "$answer" = Y ]] || exit 0
+# Scope cleanup to exact legacy v5 rules and verified SlowDNS service paths.
+# No iptables flush/restore/save or netfilter-persistent restart.
+python3 - <<'PY'
+import os, re, shlex, shutil, stat, subprocess, tempfile
 from pathlib import Path
-src,dst=map(Path,sys.argv[1:])
-text=src.read_text()
-lines=text.splitlines(keepends=True)
-for table,chain,rule in [
- ('filter','INPUT','-A INPUT -p udp -m udp --dport 5300 -j ACCEPT'),
- ('nat','PREROUTING','-A PREROUTING -p udp -m udp --dport 53 -j REDIRECT --to-ports 5300')]:
-    starts=[i for i,l in enumerate(lines) if l.strip()=='*'+table]
-    if not starts:
-        if table!='nat': raise SystemExit('Tabel filter v5 tidak ditemukan.')
-        if lines and not lines[-1].endswith('\n'): lines[-1]+='\n'
-        lines.extend(['*nat\n',':PREROUTING ACCEPT [0:0]\n',':INPUT ACCEPT [0:0]\n',':OUTPUT ACCEPT [0:0]\n',':POSTROUTING ACCEPT [0:0]\n',rule+'\n','COMMIT\n'])
+
+def run(*args, check=True):
+    return subprocess.run(args, check=check, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+def abort(msg):
+    raise SystemExit('SlowDNS: '+msg)
+
+def classify(tokens):
+    # Match only the original v5 UDP 53 redirect and UDP 5300 accept rules.
+    t=list(tokens)
+    if t and t[0] in ('iptables','/sbin/iptables','/usr/sbin/iptables'):
+        t=t[1:]
+    table=None
+    if t[:2] == ['-t','nat']: table='nat'; t=t[2:]
+    if len(t)<2 or t[0] not in ('-A','-I'): return None
+    chain=t[1]; t=t[2:]
+    if chain=='PREROUTING':
+        if t[:2]==['-i','$interface']: t=t[2:]
+        elif len(t)>=2 and t[0]=='-i' and re.fullmatch(r'[\w.:-]+',t[1]): t=t[2:]
+    # Only legacy forms, no additional source/destination/comment constraints.
+    if t[:4]==['-p','udp','-m','udp']: t=t[:2]+t[4:]
+    if chain=='PREROUTING' and table in (None,'nat') and t==['-p','udp','--dport','53','-j','REDIRECT','--to-ports','5300']: return 'nat'
+    if chain=='INPUT' and table is None and t==['-p','udp','--dport','5300','-j','ACCEPT']: return 'filter'
+    return None
+
+def tokens(line):
+    try: return shlex.split(line,comments=True)
+    except ValueError: return []
+
+def suspicious(t):
+    return ('REDIRECT' in t and '--to-ports' in t and '5300' in t and '--dport' in t and '53' in t)
+
+# Plan before making any change. Missing files are normal.
+files=[]
+for p in map(Path,('/etc/rc.local','/etc/ipserver','/etc/iptables/rules.v4','/etc/iptables.up.rules')):
+    if not p.exists(): continue
+    if p.is_symlink() or not p.is_file(): abort(f'Periksa manual file {p}; bukan file biasa.')
+    text=p.read_bytes().decode('utf-8',errors='surrogateescape'); lines=text.splitlines(keepends=True)
+    filtered=[]
+    for line in lines:
+        t=tokens(line)
+        if classify(t): continue
+        if suspicious(t): abort(f'Aturan redirect 53/5300 tidak standar di {p}; tidak diubah.')
+        filtered.append(line)
+    if filtered!=lines: files.append((p,''.join(filtered).encode('utf-8',errors='surrogateescape')))
+live=[]
+for table,chain in [('nat','PREROUTING'),('filter','INPUT')]:
+    result=run('iptables','-w','5','-t',table,'-S',chain)
+    for line in result.stdout.splitlines():
+        t=tokens(line)
+        if classify(t)==table: live.append((table,t))
+        elif suspicious(t): abort('Aturan redirect 53/5300 aktif tidak standar; periksa manual.')
+# Identify only old units by known names and legacy path or binary.
+units=set()
+for cmd in [('list-unit-files','--no-legend','--no-pager'),('list-units','--all','--no-legend','--no-pager','--plain')]:
+    for line in run('systemctl',*cmd).stdout.splitlines():
+        fields=line.split()
+        if fields and re.fullmatch(r'(?:slowdns|(?:client|server)-sldns[\w@.-]*)\.service',fields[0]): units.add(fields[0])
+units.add('slowdns.service')
+old=[]
+for unit in sorted(units):
+    fragment=run('systemctl','show',unit,'-p','FragmentPath','--value',check=False).stdout.strip()
+    if not fragment: continue
+    p=Path(fragment)
+    info=run('systemctl','cat',unit,check=False).stdout
+    if unit=='slowdns.service' and 'WorkingDirectory=/root/slowdns' in info and 'EnvironmentFile=/root/slowdns/slowdns.env' in info and 'ExecStart=/root/slowdns/slowdns ' in info:
         continue
-    if len(starts)!=1: raise SystemExit('Tabel firewall ambigu.')
-    start=starts[0]; end=next(i for i in range(start+1,len(lines)) if lines[i].strip()=='COMMIT')
-    normalized=lambda l:l.strip().replace(' -m udp','')
-    if any(normalized(l)==normalized(rule) for l in lines[start:end]): continue
-    if table=='nat' and any(l.startswith('-A PREROUTING ') and '--dport 53 ' in l for l in lines[start:end]): raise SystemExit('Aturan port 53 tersimpan bentrok; tidak ditimpa.')
-    pos=next((i for i in range(start+1,end) if lines[i].startswith('-A ')),end)
-    lines.insert(pos,rule+'\n')
-dst.write_text(''.join(lines))
+    if not any(x in info for x in ('/etc/slowdns/','dnstt-server','dnstt-client','/etc/slowdns ')):
+        abort(f'Service {unit} tidak dikenali; tidak dihentikan.')
+    if p.parent!=Path('/etc/systemd/system') or p.is_symlink() or not p.is_file(): abort(f'Lokasi service {unit} tidak standar; periksa manual.')
+    old.append((unit,p))
+# Backup outside active config directories, readable only by root.
+backup=Path(tempfile.mkdtemp(prefix='slowdns-legacy-',dir='/root'))
+os.chmod(backup,0o700)
+def archive(p):
+    target=backup / str(p).lstrip('/')
+    target.parent.mkdir(parents=True,exist_ok=True)
+    if p.is_dir() and not p.is_symlink(): shutil.copytree(p,target,symlinks=True)
+    else: shutil.copy2(p,target,follow_symlinks=False)
+    return target
+for p,_ in files: archive(p)
+for _,p in old:
+    archive(p)
+    drop=Path(str(p)+'.d')
+    if drop.exists() or drop.is_symlink(): archive(drop)
+legacy_paths=[Path('/etc/slowdns'),Path('/etc/xray/dns')]
+for p in legacy_paths:
+    if p.exists() or p.is_symlink(): archive(p)
+(backup/'aturan-aktif-lama.txt').write_text('\n'.join(table+' '+shlex.join(t) for table,t in live)+'\n')
+print('Arsip pembersihan:',backup,flush=True)
+# Stop only the identified old service. Do not touch the native one.
+for unit,p in old:
+    run('systemctl','stop',unit)
+    run('systemctl','disable',unit)
+    p.unlink(missing_ok=True)
+    drop=Path(str(p)+'.d')
+    if drop.is_symlink(): drop.unlink()
+    elif drop.is_dir(): shutil.rmtree(drop)
+if old: run('systemctl','daemon-reload')
+# Edit only matching lines, preserving ownership and permissions; no firewall reset.
+for p,data in files:
+    st=p.stat()
+    fd,tmp=tempfile.mkstemp(prefix='.slowdns-clean-',dir=p.parent)
+    try:
+        with os.fdopen(fd,'wb') as f: f.write(data)
+        os.chown(tmp,st.st_uid,st.st_gid); os.chmod(tmp,stat.S_IMODE(st.st_mode))
+        os.replace(tmp,p)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+for table,t in live:
+    t[0]='-D'
+    # One deletion per original matching rule, including duplicate legacy rules.
+    run('iptables','-w','5','-t',table,*t)
+for p in legacy_paths:
+    if p.is_symlink() or p.is_file(): p.unlink()
+    elif p.is_dir(): shutil.rmtree(p)
+print('Pembersihan aturan dan file SlowDNS lama yang dikenali selesai.',flush=True)
 PY
-if ! cmp -s "$RULES" "$TMP/rules.v4"; then
-    iptables-restore --test < "$TMP/rules.v4" || fail 'Validasi aturan SlowDNS gagal; firewall tidak diubah.'
+if [ ! -d "$DEST" ]; then
+  install -d -m 0700 "$DEST"
+  install -m 0755 "$work/slowdns" "$work/install.sh" "$DEST/"
+  install -m 0644 "$work/README.md" "$DEST/README.md"
 fi
+printf '\nInstaller asli paket akan dijalankan. Gunakan UDP 53, domain SlowDNS yang telah Anda siapkan, dan upstream 127.0.0.1:22.\n'
+printf 'Pilih IP listener yang benar-benar terpasang di VPS (atau auto). Izinkan UDP 53 di firewall/panel provider.\n'
+if ! bash "$DEST/install.sh" install; then
+  printf 'Pemasangan belum berhasil. Konfigurasi/log native tidak dihapus. Periksa: journalctl -u slowdns -n 50 --no-pager\n' >&2
+  exit 1
 fi
-install -d -m 0755 "$WORK"
-# Never overwrite existing settings or keys.
-for f in slowdns install.sh README.md; do
-    [[ ! -L "$WORK/$f" ]] || fail "File $f berupa symlink; tidak ditimpa."
-    if [[ -e "$WORK/$f" ]]; then cmp -s "$WORK/$f" "$TMP/pkg/$f" || fail "File $f berbeda; tidak ditimpa."; fi
-done
-[[ -f "$WORK/slowdns" ]] || install -m 0755 "$TMP/pkg/slowdns" "$WORK/slowdns"
-[[ -f "$WORK/install.sh" ]] || install -m 0755 "$TMP/pkg/install.sh" "$WORK/install.sh"
-[[ -f "$WORK/README.md" ]] || install -m 0644 "$TMP/pkg/README.md" "$WORK/README.md"
-printf '%s\n' "$SHA" > "$WORK/.v5-hc-package"
-chmod 0644 "$WORK/.v5-hc-package"
-# Leave failure logs/settings intact rather than rolling back silently.
-if [[ -f "$WORK/slowdns.env" ]]; then
-    bash "$WORK/install.sh" install || fail 'Installer asli gagal. Lihat journalctl -u slowdns --no-pager -n 30.'
-else
-    printf '%s\n5300\n%s\n127.0.0.1:22\n' "$addr" "$domain" | bash "$WORK/install.sh" install || fail 'Installer asli gagal. Lihat journalctl -u slowdns --no-pager -n 30.'
-fi
-systemctl is-active --quiet slowdns.service || fail 'Service SlowDNS belum aktif.'
-[[ -s "$WORK/server.pub" && -s "$WORK/server.key" ]] || fail 'Key belum tersedia.'
-# Preserve all existing firewall rules and add only the missing original v5 SlowDNS rules.
-if ! iptables -w 5 -C INPUT -p udp --dport 5300 -j ACCEPT 2>/dev/null; then
-    iptables -w 5 -I INPUT -p udp --dport 5300 -j ACCEPT
-fi
-if ! iptables -w 5 -t nat -C PREROUTING -p udp --dport 53 -j REDIRECT --to-ports 5300 2>/dev/null; then
-    iptables -w 5 -t nat -I PREROUTING -p udp --dport 53 -j REDIRECT --to-ports 5300
-fi
-if [[ "$persist_rules" == true ]] && ! cmp -s "$RULES" "$TMP/rules.v4"; then
-    backup=$(mktemp /etc/iptables/rules.v4.slowdns-backup.XXXXXXXX)
-    cp -p -- "$RULES" "$backup"
-    # Do not reload the firewall. Preserve existing file mode/owner.
-    stage=$(mktemp /etc/iptables/.rules.v4.slowdns.XXXXXXXX)
-    cp -p -- "$RULES" "$stage"
-    cat "$TMP/rules.v4" > "$stage"
-    mv -f -- "$stage" "$RULES"
-    echo "Backup aturan firewall: $backup"
-fi
-printf '%s\n' "$domain" > /etc/xray/dns
-chmod 0644 /etc/xray/dns
-echo 'SlowDNS baru aktif secara lokal. Uji delegasi DNS dan koneksi HTTP Custom.'
-echo "NS: $domain"
-echo "Public key: $(cat "$WORK/server.pub")"
+printf '\nPublic key baru: '
+cat "$DEST/server.pub"
+printf '\nCek koneksi HTTP Custom sebelum menyatakan berhasil.\n'
