@@ -64,13 +64,6 @@ pasang_menu() {
     echo "   terpasang di /usr/local/sbin"
 }
 
-cek_slowdns() {
-    if systemctl is-active --quiet slowdns.service; then
-        echo "   SlowDNS aktif; tidak diubah"
-    else
-        echo "   SlowDNS tidak dipasang otomatis. Gunakan menu 10 -> 8."
-    fi
-}
 
 update_limit() {
     $WGET -O /tmp/limit.sh "$REPO/Fls/limit.sh" || return 1
@@ -96,7 +89,6 @@ if step "Unduh menu.zip" unduh_menu; then
 else
     echo -e "\033[1;31m   menu lama TIDAK diubah karena unduhan gagal\033[0m"
 fi
-step "Cek SlowDNS (manual)" cek_slowdns
 step "Perbarui daemon kuota & service limit" update_limit
 
 rm -rf "$WORK"
