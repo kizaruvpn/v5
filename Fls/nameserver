@@ -73,7 +73,20 @@ if ! iptables -w 5 -t nat -C PREROUTING -p udp --dport 53 -j REDIRECT --to-ports
 fi
 # Only prepare the two exact existing v5 rules for persistence; no other rules changed.
 RULES=/etc/iptables/rules.v4
-[[ -f "$RULES" && ! -L "$RULES" ]] || fail 'File rules.v4 bawaan v5 tidak ditemukan; firewall tidak diubah.'
+persist_rules=false
+if [[ -L "$RULES" ]]; then
+    fail 'rules.v4 berupa symlink; firewall tidak diubah.'
+elif [[ -f "$RULES" ]]; then
+    persist_rules=true
+elif [[ ! -e "$RULES" && -f /etc/rc.local && -x /etc/rc.local ]] &&
+    grep -Fxq 'iptables -I INPUT -p udp --dport 5300 -j ACCEPT' /etc/rc.local &&
+    grep -Fxq 'iptables -t nat -I PREROUTING -p udp --dport 53 -j REDIRECT --to-ports 5300' /etc/rc.local &&
+    systemctl is-enabled --quiet rc-local.service; then
+    echo 'Aturan SlowDNS saat boot tersedia di rc.local bawaan v5; rules.v4 tidak diperlukan.'
+else
+    fail 'rules.v4 tidak tersedia dan aturan boot SlowDNS di rc.local belum terverifikasi; firewall tidak diubah.'
+fi
+if [[ "$persist_rules" == true ]]; then
 python3 - "$RULES" "$TMP/rules.v4" <<'PY'
 import sys
 from pathlib import Path
@@ -101,6 +114,7 @@ PY
 if ! cmp -s "$RULES" "$TMP/rules.v4"; then
     iptables-restore --test < "$TMP/rules.v4" || fail 'Validasi aturan SlowDNS gagal; firewall tidak diubah.'
 fi
+fi
 install -d -m 0755 "$WORK"
 # Never overwrite existing settings or keys.
 for f in slowdns install.sh README.md; do
@@ -127,7 +141,7 @@ fi
 if ! iptables -w 5 -t nat -C PREROUTING -p udp --dport 53 -j REDIRECT --to-ports 5300 2>/dev/null; then
     iptables -w 5 -t nat -I PREROUTING -p udp --dport 53 -j REDIRECT --to-ports 5300
 fi
-if ! cmp -s "$RULES" "$TMP/rules.v4"; then
+if [[ "$persist_rules" == true ]] && ! cmp -s "$RULES" "$TMP/rules.v4"; then
     backup=$(mktemp /etc/iptables/rules.v4.slowdns-backup.XXXXXXXX)
     cp -p -- "$RULES" "$backup"
     # Do not reload the firewall. Preserve existing file mode/owner.
