@@ -888,7 +888,7 @@ pasang_ssl || { print_error "SSL gagal; instalasi dihentikan"; exit 1; }
 install_xray || { print_error "Konfigurasi SSL/Proxy gagal; instalasi dihentikan"; exit 1; }
 ssh
 udp_mini
-ssh_slow
+# ssh_slow  # SlowDNS dipasang manual: FEATURES -> Install SlowDns
 ins_SSHD
 ins_dropbear
 ins_vnstat
