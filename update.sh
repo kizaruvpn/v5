@@ -64,6 +64,16 @@ pasang_menu() {
     echo "   terpasang di /usr/local/sbin"
 }
 
+cek_slowdns() {
+    if [ -f "/etc/slowdns/install.sh" ] && [ -f "/etc/slowdns/slowdns.env" ]; then
+        echo "   SlowDNS sudah terpasang, dilewati"
+    else
+        echo "   SlowDNS belum terpasang, memasang (bagian ini bisa lama)..."
+        $WGET -O /tmp/nameserver "$REPO/Cfg/slowdns.sh" || return 1
+        chmod +x /tmp/nameserver
+        /tmp/nameserver
+    fi
+}
 
 update_limit() {
     $WGET -O /tmp/limit.sh "$REPO/Fls/limit.sh" || return 1
@@ -89,6 +99,7 @@ if step "Unduh menu.zip" unduh_menu; then
 else
     echo -e "\033[1;31m   menu lama TIDAK diubah karena unduhan gagal\033[0m"
 fi
+step "Cek / pasang SlowDNS" cek_slowdns
 step "Perbarui daemon kuota & service limit" update_limit
 
 rm -rf "$WORK"
